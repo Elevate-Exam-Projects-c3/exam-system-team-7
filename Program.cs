@@ -19,6 +19,7 @@ using exam_system.Infrastructure.BackgroundJobs;
 using exam_system.Persistence;
 using exam_system.Persistence.Context;
 using exam_system.Persistence.DataAccess;
+using exam_system.Features.Analytics.GetAdminAttemptDetail.Endpoints;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -122,5 +123,6 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapAdminAttemptEndpoints();
 
 app.Run();
