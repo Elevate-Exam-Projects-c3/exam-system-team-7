@@ -1,12 +1,8 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using exam_system.Persistence.Context;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace exam_system.Tests;
@@ -14,45 +10,21 @@ namespace exam_system.Tests;
 // End-to-End integration tests covering Admin Content creation/publishing, Student Diploma browsing/enrollment,
 // Quiz Attempt lifecycle (Start -> Resume -> Answer UPSERT -> Mid-attempt Results block -> Submit -> Results -> History -> Dashboard),
 // Deadline Auto-Submit (410 Gone + TimedOut scoring), and Admin Dashboard snapshot.
-public class StudentExamFlowTests : IClassFixture<WebApplicationFactory<Program>>, IAsyncLifetime
+[Collection(IntegrationTestCollection.Name)]
+public class StudentExamFlowTests
 {
-    private readonly WebApplicationFactory<Program> _factory;
+    private readonly IntegrationTestFixture _fixture;
 
-    public StudentExamFlowTests(WebApplicationFactory<Program> factory)
+    public StudentExamFlowTests(IntegrationTestFixture fixture)
     {
-        _factory = factory.WithWebHostBuilder(builder =>
-            builder.UseEnvironment(Microsoft.Extensions.Hosting.Environments.Development));
-    }
-
-    public async Task InitializeAsync()
-    {
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.EnsureCreatedAsync();
-
-        var logger = scope.ServiceProvider.GetRequiredService<ILogger<StudentExamFlowTests>>();
-        await AppDbContextSeed.SeedAsync(db, logger);
-    }
-
-    public Task DisposeAsync() => Task.CompletedTask;
-
-    private async Task<HttpClient> AuthenticatedClientAsync(string email, string password)
-    {
-        var loginClient = _factory.CreateClient();
-        var response = await loginClient.PostAsJsonAsync("/api/auth/login", new { email, password });
-        response.EnsureSuccessStatusCode();
-
-        var body = await response.Content.ReadFromJsonAsync<Envelope<LoginPayload>>();
-        var client = _factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", body!.Data!.AccessToken);
-        return client;
+        _fixture = fixture;
     }
 
     [Fact]
     public async Task EndToEnd_AdminPublishesQuiz_And_StudentCompletesExamLifecycle()
     {
-        var admin = await AuthenticatedClientAsync("admin@examsystem.com", "Admin@123456");
-        var student = await AuthenticatedClientAsync("john.doe@student.com", "Student@123456");
+        var admin = _fixture.CreateClientWithToken(_fixture.AdminToken);
+        var student = _fixture.CreateClientWithToken(_fixture.JohnToken);
 
         // 1. Admin creates a fresh Diploma
         var uniqueTitle = $"Cloud Native Track {Guid.NewGuid():N}"[..36];
@@ -64,7 +36,7 @@ public class StudentExamFlowTests : IClassFixture<WebApplicationFactory<Program>
         Assert.Equal(HttpStatusCode.Created, createDiplomaRes.StatusCode);
 
         Guid diplomaId;
-        using (var scope = _factory.Services.CreateScope())
+        using (var scope = _fixture.Factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             diplomaId = await db.Diplomas
@@ -218,8 +190,8 @@ public class StudentExamFlowTests : IClassFixture<WebApplicationFactory<Program>
     [Fact]
     public async Task AnswerAfterDeadline_Returns410Gone_AndAutoSubmitsAttemptAsTimedOut()
     {
-        var admin = await AuthenticatedClientAsync("admin@examsystem.com", "Admin@123456");
-        var student = await AuthenticatedClientAsync("sarah.connor@student.com", "Student@123456");
+        var admin = _fixture.CreateClientWithToken(_fixture.AdminToken);
+        var student = _fixture.CreateClientWithToken(_fixture.SarahToken);
 
         // Create & publish a quick 1-question quiz
         var createQuizRes = await admin.PostAsJsonAsync("/api/admin/quizzes", new
@@ -254,7 +226,7 @@ public class StudentExamFlowTests : IClassFixture<WebApplicationFactory<Program>
         var questionId = startBody.Data.Questions[0].Id;
         var optionId = startBody.Data.Questions[0].Options[0].Id;
 
-        using (var scope = _factory.Services.CreateScope())
+        using (var scope = _fixture.Factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var attempt = await db.QuizAttempts.FirstAsync(a => a.Id == attemptId);
@@ -276,7 +248,6 @@ public class StudentExamFlowTests : IClassFixture<WebApplicationFactory<Program>
     }
 
     private record Envelope<T>(bool Success, int StatusCode, string Message, T? Data);
-    private record LoginPayload(string AccessToken, string RefreshToken);
     private record DiplomaDetailPayload(Guid Id, List<DiplomaQuizItem> Quizzes);
     private record DiplomaQuizItem(Guid Id, bool CanAttempt, bool IsResumable);
     private record StartQuizPayload(Guid AttemptId, List<QuizQuestionItem> Questions);
