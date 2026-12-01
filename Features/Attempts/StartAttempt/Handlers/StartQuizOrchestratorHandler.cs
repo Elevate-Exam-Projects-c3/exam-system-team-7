@@ -1,8 +1,9 @@
-﻿using exam_system.Common.Enums;
+using exam_system.Common.Enums;
 using exam_system.Dtos.Quizes;
 using exam_system.Features.Attempts.GetOldAttempt.Queries;
 using exam_system.Features.Attempts.StartAttempt.Commands;
 using exam_system.Features.Attempts.StartAttempt.Orchestrators;
+using exam_system.Features.Identity.Shared.Queries;
 using exam_system.Features.Questions.AdminGetQuestion.Queries;
 using exam_system.Features.Quizzes.AdminGetQuiz.Queries;
 using exam_system.Features.Shared;
@@ -19,6 +20,11 @@ namespace exam_system.Features.Attempts.StartAttempt.Handlers {
 
         public async Task<RequestResponse<StartQuizDto>> Handle(StartQuizOrchestrator request,CancellationToken cancellationToken) {
 
+            // 0. Resolve Student profile from authenticated UserId
+            var studentId = await mediator.Send(new GetStudentIdByUserIdQuery(request.UserId), cancellationToken);
+            if (!studentId.HasValue)
+                return RequestResponse<StartQuizDto>.Fail("Student profile not found.", StatusCodes.Status403Forbidden);
+
             // 1. Get Quiz
             var quiz = await mediator.Send(new GetQuizDetailsQuery(request.quizId),cancellationToken);
 
@@ -32,7 +38,7 @@ namespace exam_system.Features.Attempts.StartAttempt.Handlers {
             
 
             // 3. Check Existing InProgress Attempt
-            var existingAttempt = await mediator.Send(new CheckExistingAttemptQuery(request.StudentId,request.quizId),cancellationToken);
+            var existingAttempt = await mediator.Send(new CheckExistingAttemptQuery(studentId.Value,request.quizId),cancellationToken);
 
             if (!existingAttempt.Success) 
                 return RequestResponse<StartQuizDto>.Fail(existingAttempt.Message,existingAttempt.StatusCode);
@@ -45,14 +51,14 @@ namespace exam_system.Features.Attempts.StartAttempt.Handlers {
                 attemptId = existingAttempt.Data.Value;
              else {
                 // 5. Check Max Attempts
-                var maxAttempt = await mediator.Send(new CheckMaxAttemptsQuery(request.StudentId,request.quizId,quiz.Data.MaxAttempts),cancellationToken);
+                var maxAttempt = await mediator.Send(new CheckMaxAttemptsQuery(studentId.Value,request.quizId,quiz.Data.MaxAttempts),cancellationToken);
 
                 if (!maxAttempt.Data) 
                     return RequestResponse<StartQuizDto>.Fail(maxAttempt.Message,maxAttempt.StatusCode);
                 
 
                 // 6. Create New Attempt
-                var newAttempt = await mediator.Send(new StartQuizAttemptCommand(request.quizId,request.StudentId,quiz.Data.DurationMinutes.Value),cancellationToken);
+                var newAttempt = await mediator.Send(new StartQuizAttemptCommand(request.quizId,studentId.Value,quiz.Data.DurationMinutes!.Value),cancellationToken);
 
                 if (!newAttempt.Success) 
                     return RequestResponse<StartQuizDto>.Fail(newAttempt.Message,newAttempt.StatusCode);

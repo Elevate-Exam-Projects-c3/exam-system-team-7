@@ -1,7 +1,8 @@
-﻿using exam_system.Features.Diplomas.CommonQueries.Queries;
+using exam_system.Features.Diplomas.CommonQueries.Queries;
 using exam_system.Features.Diplomas.EnrollDiploma.Commands;
 using exam_system.Features.Diplomas.EnrollDiploma.Orchestrators;
 using exam_system.Features.Diplomas.EnrollDiploma.Queries;
+using exam_system.Features.Identity.Shared.Queries;
 using exam_system.Features.Shared;
 using MediatR;
 
@@ -11,21 +12,29 @@ namespace exam_system.Features.Diplomas.EnrollDiploma.Handlers
     {
         private readonly IMediator _mediator;
 
-        public EnrollDiplomaOrchestratorHandler( IMediator mediator)
+        public EnrollDiplomaOrchestratorHandler(IMediator mediator)
         {
             _mediator = mediator;
         }
 
         public async Task<RequestResponse<bool>> Handle(EnrollDiplomaOrchestrator request, CancellationToken cancellationToken)
         {
-            var diplomaExists = await _mediator.Send(new CheckDiplomaExistsQuery(request.DiplomaId), cancellationToken);
+            var studentId = await _mediator.Send(new GetStudentIdByUserIdQuery(request.UserId), cancellationToken);
+            if (!studentId.HasValue)
+            {
+                return RequestResponse<bool>.Fail("Student profile not found.", 403);
+            }
 
-            if (!diplomaExists)
+            // EXAM-12 AC: Enrollment is only permitted against a diploma with at least one published quiz.
+            var isPublishedDiploma = await _mediator.Send(new HasPublishedQuizQuery(request.DiplomaId), cancellationToken);
+            if (!isPublishedDiploma)
             {
                 return RequestResponse<bool>.Fail("Diploma not found.", 404);
             }
 
-            var alreadyEnrolled = await _mediator.Send(new CheckStudentEnrollmentExistsQuery( request.StudentId, request.DiplomaId), cancellationToken);
+            var alreadyEnrolled = await _mediator.Send(
+                new CheckStudentEnrollmentExistsQuery(studentId.Value, request.DiplomaId),
+                cancellationToken);
 
             if (alreadyEnrolled)
             {
@@ -33,7 +42,8 @@ namespace exam_system.Features.Diplomas.EnrollDiploma.Handlers
             }
 
             return await _mediator.Send(
-                new CreateStudentEnrollmentCommand( request.StudentId, request.DiplomaId),cancellationToken);
+                new CreateStudentEnrollmentCommand(studentId.Value, request.DiplomaId),
+                cancellationToken);
         }
     }
 }

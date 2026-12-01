@@ -69,9 +69,20 @@ public class AuthorizationTests : IClassFixture<WebApplicationFactory<Program>>,
         // { url, method, body, admin outcome, student outcome }
         // POST with an empty body passes authorization (Admin) then fails validation → 400, not 403.
         { "/api/admin/diplomas", HttpMethod.Post, "{}", HttpStatusCode.BadRequest, HttpStatusCode.Forbidden },
-        { "/api/admin/diplomas", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
-        { "/api/admins", HttpMethod.Get, null, HttpStatusCode.OK, HttpStatusCode.Forbidden },
-        { "/api/studentsdashboard?StudentId=AAAAAAAA-1111-1111-1111-AAAAAAAAAAAA", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/admin/quizzes/01111111-1111-1111-1111-111111111111/publish-check", HttpMethod.Get, null, HttpStatusCode.OK, HttpStatusCode.Forbidden },
+        { "/api/diplomas", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/diplomas/d1111111-1111-1111-1111-111111111111", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/diplomas/d3333333-3333-3333-3333-333333333333", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.NotFound },
+        { "/api/admin/dashboard", HttpMethod.Get, null, HttpStatusCode.OK, HttpStatusCode.Forbidden },
+        { "/api/students/me/dashboard", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/admin/questions/01111111-1111-1111-1111-111111111111", HttpMethod.Get, null, HttpStatusCode.OK, HttpStatusCode.Forbidden },
+        { "/api/attempts/01111111-aaaa-1111-1111-111111111111/time-remaining", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/attempts/02222222-bbbb-2222-2222-222222222222/time-remaining", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden },
+        { "/api/attempts/01111111-aaaa-1111-1111-111111111111/answers", HttpMethod.Post, "{\"questionId\":\"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\"}", HttpStatusCode.Forbidden, HttpStatusCode.Conflict },
+        { "/api/attempts/01111111-aaaa-1111-1111-111111111111/submit", HttpMethod.Post, null, HttpStatusCode.Forbidden, HttpStatusCode.Conflict },
+        { "/api/attempts/01111111-aaaa-1111-1111-111111111111/results", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
+        { "/api/attempts/02222222-bbbb-2222-2222-222222222222/results", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden },
+        { "/api/students/me/attempts", HttpMethod.Get, null, HttpStatusCode.Forbidden, HttpStatusCode.OK },
     };
 
     [Theory]
@@ -94,7 +105,7 @@ public class AuthorizationTests : IClassFixture<WebApplicationFactory<Program>>,
     public async Task ProtectedEndpoint_WithoutToken_Returns401()
     {
         var client = _factory.CreateClient();
-        var response = await client.GetAsync("/api/admins");
+        var response = await client.GetAsync("/api/admin/dashboard");
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 

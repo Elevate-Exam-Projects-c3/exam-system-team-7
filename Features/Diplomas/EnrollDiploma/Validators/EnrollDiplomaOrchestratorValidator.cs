@@ -1,4 +1,4 @@
-﻿using exam_system.Features.Diplomas.EnrollDiploma.Orchestrators;
+using exam_system.Features.Diplomas.EnrollDiploma.Orchestrators;
 using FluentValidation;
 
 namespace exam_system.Features.Diplomas.EnrollDiploma.Validators
@@ -12,9 +12,9 @@ namespace exam_system.Features.Diplomas.EnrollDiploma.Validators
                 .NotEmpty()
                 .WithMessage("Diploma Id is required.");
 
-            RuleFor(x => x.StudentId)
+            RuleFor(x => x.UserId)
                 .NotEmpty()
-                .WithMessage("Student Id is required.");
+                .WithMessage("User Id is required.");
         }
     }
 }
