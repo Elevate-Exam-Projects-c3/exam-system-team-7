@@ -1,120 +1,106 @@
-# Examination System - Backend Starter Template
+# Online Examination System API
 
-Welcome to the **Examination System** backend project. This solution is built with **.NET 10**, adhering to **Vertical Slice Architecture (VSA)**, **CQRS (Command Query Responsibility Segregation)** with MediatR, **Entity Framework Core**, and the **Unit of Work & Generic Repository** pattern.
+A production-style **Online Examination & Assessment Platform Backend** built with **.NET 10**, **ASP.NET Core Web API**, **Entity Framework Core**, **MediatR (CQRS + Orchestrators)**, and **FluentValidation**, structured around **Vertical Slice Architecture**.
 
 ---
 
-## 1. Project Architecture & Standards
+## Key Engineering Highlights
 
-### A. Vertical Slice Architecture (VSA)
-Features are organized around business capabilities rather than technical layers. Everything a feature needs lives inside its feature folder:
+- **Vertical Slice Architecture + Strict CQRS:**
+  - **Queries** (`IRequest<TDto>`): Read-only EF Core projections (`AsNoTracking` + `.Select(...)`), never leaking domain entities across boundaries.
+  - **Commands** (`IRequest<RequestResponse<T>>`): Single-entity state mutations enforcing Single Responsibility.
+  - **Orchestrators**: Coordinate multi-step business workflows and own explicit `IUnitOfWork` transactions (`Begin` / `Commit` / `Rollback`) without coupling directly to `IGenericRepository<T>`.
+  - **Notifications** (`INotification`): Decoupled side effects (e.g., resilient SMTP OTP delivery with exponential backoff after DB transaction commit).
+- **Security & Authentication:**
+  - **BCrypt** password & OTP hashing (work factor `12`).
+  - **JWT Bearer** short-lived access tokens (`15 min`) + **HttpOnly Refresh Token Rotation** (`7 days`) with replay detection and all-devices revocation on password reset.
+  - **Account Lockout** (`5` failed logins -> `15 min` lockout; `5` wrong OTP attempts -> OTP lock; `30s` resend cooldown).
+  - **IP Fixed-Window Rate Limiting** (`10 req/min` across auth endpoints returning `429 Too Many Requests` + `Retry-After`).
+  - Strict **Role-Based Access Control (RBAC)** (`Admin` vs `Student`) and resource ownership enforcement (zero IDOR).
+- **Tamper-Resistant Quiz Attempt Engine:**
+  - Server-authoritative timing (`Deadline = StartTime + DurationMinutes`).
+  - Unique partial index enforcing at most **one** `InProgress` attempt per `(StudentId, QuizId)` with automatic resume.
+  - Per-attempt server-side question & option shuffling (stripping `IsCorrect` and `Explanation` until submission).
+  - Real-time answer **UPSERT** with server deadline enforcement (`410 Gone` + transactional auto-submit & scoring on expiry, backed by a `BackgroundService` sweep).
 
+---
+
+## Design Patterns Applied
+
+| Pattern | Implementation in Codebase |
+| :--- | :--- |
+| **Mediator** | `IMediator` decoupling thin Controllers from Commands, Queries, Orchestrators, and Notifications |
+| **CQRS & Orchestrator** | Read projections vs. single-entity Commands coordinated by transactional Orchestrators |
+| **Repository & Unit of Work** | `IGenericRepository<T>` + `IUnitOfWork` managing atomic multi-write transactions |
+| **Decorator** | `ValidationBehavior<TRequest, TResponse>` (MediatR pipeline) & `ResilientEmailSender` (retry/backoff wrapper) |
+| **Strategy** | `IPasswordHasher` (`BCryptPasswordHasher`), `ITokenService` (`JwtTokenService`), `IEmailSender` |
+| **Template Method** | `EmailTemplateBase` providing reusable branded HTML + plain-text multipart email shells |
+| **Observer** | MediatR `INotification` / `INotificationHandler` for post-commit transactional emails |
+
+---
+
+## API Overview
+
+### Identity & Access (`/api/auth`)
+| Method | Endpoint | Access | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/auth/register` | Public (Rate-limited) | Register student account (`Pending`), create student profile, email 6-digit OTP |
+| `POST` | `/api/auth/verify-otp` | Public (Rate-limited) | Verify email OTP and activate account |
+| `POST` | `/api/auth/resend-otp` | Public (Rate-limited) | Resend verification OTP (`30s` cooldown) |
+| `POST` | `/api/auth/login` | Public (Rate-limited) | Issue JWT access token + HttpOnly refresh cookie |
+| `POST` | `/api/auth/refresh-token` | Cookie | Rotate refresh token and issue new JWT |
+| `POST` | `/api/auth/logout` | Cookie | Revoke current refresh token and clear cookie |
+| `POST` | `/api/auth/forgot-password` | Public (Rate-limited) | Anti-enumeration password reset OTP trigger |
+| `POST` | `/api/auth/verify-reset-otp` | Public (Rate-limited) | Exchange valid reset OTP for single-use reset token |
+| `POST` | `/api/auth/reset-password` | Public (Rate-limited) | Update password and revoke all active refresh sessions |
+
+### Student Catalog, Dashboard & Exam Engine
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/diplomas` | `Student` | Paginated published diplomas with student's completion progress |
+| `GET` | `/api/diplomas/{id}` | `Student` | Diploma detail, published quizzes, attempt eligibility & resume flag |
+| `POST` | `/api/diplomas/{id}/enroll` | `Student` | Enroll in a published diploma (`409` on duplicate) |
+| `GET` | `/api/students/me/dashboard` | `Student` | Personal stats (avg score, pass rate, time spent), diplomas & recent attempts |
+| `POST` | `/api/quizzes/{quizId}/attempts` | `Student` | Start or resume attempt with per-attempt shuffled questions/options |
+| `GET` | `/api/attempts/{attemptId}/time-remaining` | `Student` | Server-computed remaining seconds (auto-submits on expiry) |
+| `POST` | `/api/attempts/{attemptId}/answers` | `Student` | Real-time answer UPSERT (`410 Gone` + auto-submit if deadline passed) |
+| `POST` | `/api/attempts/{attemptId}/submit` | `Student` | Transactional grading (`Score`, `Passed`) & finalization |
+| `GET` | `/api/attempts/{attemptId}/results` | `Student` | Full per-question breakdown & explanations (post-submission only) |
+| `GET` | `/api/students/me/attempts` | `Student` | Paginated attempt history |
+
+### Administration & Analytics (`/api/admin`)
+| Method | Endpoint | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST/PUT/DELETE/GET` | `/api/admin/diplomas` | `Admin` | Diploma CRUD with active-enrollment delete guard (`409`) |
+| `POST/PUT/DELETE` | `/api/admin/quizzes` | `Admin` | Quiz CRUD with published-quiz delete guard |
+| `GET` | `/api/admin/quizzes/{quizId}/publish-check` | `Admin` | Read-only pre-publish readiness checklist |
+| `PATCH` | `/api/admin/quizzes/{quizId}/publish` | `Admin` | Validate checklist and publish quiz |
+| `PATCH` | `/api/admin/quizzes/{quizId}/unpublish` | `Admin` | Unpublish quiz (blocked with `409` if `InProgress` attempts exist) |
+| `POST/GET/PUT/DELETE` | `/api/admin/questions` | `Admin` | Question & option management (`>= 2` options, `1` correct, published delete guard) |
+| `GET` | `/api/admin/dashboard` | `Admin` | Cached (`5 min`) platform health snapshot |
+
+---
+
+## Getting Started & Running Tests
+
+### Prerequisites
+- **.NET 10 SDK**
+- **SQL Server / SQL Server Express** (configured in `appsettings.Development.json`)
+
+### Run the API
+```bash
+dotnet run
 ```
-Features/<Module>/<FeatureName>/
-├── Commands/          # MediatR Command definitions (Request payload for write operations)
-├── Queries/           # MediatR Query definitions (Request parameters for read operations)
-├── Handlers/          # MediatR Request Handlers containing business logic
-├── Controllers/       # Thin API Controllers delegating directly to IMediator
-├── Validators/        # FluentValidation rules for commands and queries
-├── Orchestrators/     # Reserved for complex multi-entity workflows (e.g., attempt scoring & timing)
-└── *Response.cs       # The single, strongly typed response model for the feature
+Swagger UI is available in Development at `/swagger`. Sample Admin, Student, Diploma, Quiz, Question, and Attempt seed data is provisioned automatically on startup.
+
+- **Seed Admin:** `admin@examsystem.com` / `Admin@123456`
+- **Seed Student:** `john.doe@student.com` / `Student@123456`
+
+### Run Unit & Integration Tests
+```bash
+dotnet test "exam system team 7.Tests/exam system team 7.Tests.csproj"
 ```
-
-### B. Standardized Response Envelope
-All API endpoints return standard envelope structures found in `Features/Shared/`:
-- **`ApiResponse<T>`**: Standard response envelope (`Success`, `StatusCode`, `Message`, `Data`, `Errors`, `Timestamp`).
-- **`EndpointResponse<T>`**: Controller-facing response model that inherits from `ApiResponse<T>`.
-- **`RequestResponse<T>`**: Handler result wrapper (`RequestResponse<T>.Ok(...)`, `Created(...)`, `Fail(...)`).
-- **`PaginatedResult<T>`**: Standard container for paginated queries (`Items`, `TotalCount`, `PageIndex`, `PageSize`, `TotalPages`).
-
----
-
-## 2. Solution Structure
-
-```
-├── Common/
-│   ├── Behaviors/               # MediatR validation pipeline behavior (ValidationBehavior)
-│   ├── Enums/                   # UserRole, AccountStatus, QuizStatus, AttemptStatus
-│   ├── Exceptions/              # NotFoundException, ValidationException, ConflictException
-│   └── Middleware/              # GlobalExceptionHandler formatting errors into ApiResponse
-│
-├── Domain/
-│   ├── Common/
-│   │   └── BaseEntity.cs        # Id (Guid), CreatedAt, UpdatedAt, IsDeleted, DeletedAt
-│   └── Entities/
-│       ├── Identity/            # ApplicationUser, Student, EmailVerificationOtp, PasswordResetOtp, RefreshToken
-│       ├── Diplomas/            # Diploma, StudentEnrollment
-│       ├── Quizzes/             # Quiz, Question, QuestionOption
-│       └── Attempts/            # QuizAttempt, StudentQuestionAnswer
-│
-├── Persistence/
-│   ├── Context/                 # AppDbContext (with soft-delete query filters) & AppDbContextSeed
-│   ├── Configurations/          # Fluent API entity configurations
-│   └── DataAccess/              # IGenericRepository<T>, GenericRepository<T>, IUnitOfWork, UnitOfWork
-│
-├── Features/                    # All 5 Modules and 27 feature slices
-│   ├── Shared/                  # ApiResponse, EndpointResponse, RequestResponse, PaginatedResult
-│   ├── Identity/                # Register, VerifyEmailOtp, Login, RefreshToken, Logout, ForgotPassword
-│   ├── Diplomas/                # BrowseDiplomas, GetDiplomaDetail, EnrollDiploma, StudentDashboard, Admin Diploma CRUD
-│   ├── Quizzes/                 # Admin Quiz CRUD, Question Management, Publish Readiness, Publish/Unpublish
-│   ├── Attempts/                # StartAttempt, SubmitAnswer, CheckRemainingTime, SubmitAttempt, Results, History
-│   └── Analytics/               # AdminDashboard, PerformanceAnalytics, SearchAttempts, AttemptDetail
-│
-├── Program.cs                   # Service registration, middleware, automatic seed, Swagger UI
-└── appsettings.json             # Local SQL Server connection string
-```
-
----
-
-## 3. Core Domain Entities & Relationships
-
-| Entity | Description | Key Relationships |
-| :--- | :--- | :--- |
-| **`ApplicationUser`** | System auth account, password hash, role (`Student`, `Admin`), lockout | 1-to-1 with `Student`, 1-to-many with security tokens |
-| **`Student`** | Dedicated student profile | 1-to-1 with `ApplicationUser`, 1-to-many with `StudentEnrollment` & `QuizAttempt` |
-| **`Diploma`** | Learning catalog programs | 1-to-many with `Quiz` & `StudentEnrollment` |
-| **`StudentEnrollment`** | Student enrollment into a diploma | Unique composite `(StudentId, DiplomaId)` |
-| **`Quiz`** | Assessment with duration, pass score, max attempts | Belongs to `Diploma`, 1-to-many with `Question` & `QuizAttempt` |
-| **`Question`** | Assessment question with explanation and order index | Belongs to `Quiz`, 1-to-many with `QuestionOption` |
-| **`QuestionOption`** | Possible answer option | Belongs to `Question`, has `IsCorrect` flag |
-| **`QuizAttempt`** | Timed student exam attempt | Belongs to `Student` and `Quiz`, has server `Deadline`, `Score`, and `Passed` |
-| **`StudentQuestionAnswer`** | Answer chosen by student per question per attempt | Belongs to `QuizAttempt` and `Question` |
-
----
-
-## 4. Getting Started
-
-### A. Prerequisites
-- [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- Local SQL Server instance (configured in `appsettings.json` as `Server=.;Database=...`)
-- Visual Studio 2026 / 2022 or VS Code
-
-### B. Running the Project
-1. Open the `.slnx` solution file in Visual Studio or navigate to the directory in terminal.
-2. Ensure local SQL Server is running.
-3. Run the project:
-   ```bash
-   dotnet run
-   ```
-4. When the app starts in `Development` mode:
-   - EF Core will automatically seed sample data if tables are empty (Admin user, Students, Diplomas, Quizzes, Questions, Attempts).
-   - The browser will open directly to **Swagger UI** at `http://localhost:5210/swagger`.
-   - You can immediately test the minimal API verification endpoint: `GET /api/test/diplomas`.
-
----
-
-## 5. Team Implementation Guidelines
-
-1. **Keep Vertical Slices Self-Contained**: Implement your feature endpoints inside their designated `Features/<Module>/<Feature>/` folder.
-2. **Commands & Queries as Requests**: Let your `*Command` or `*Query` serve directly as the request model for your controller — avoid unnecessary intermediate DTO-to-Command mapping.
-3. **Use the Generic Repository & Unit of Work**:
-   ```csharp
-   // Reading entities with multi-include
-   var quiz = await _unitOfWork.Repository<Quiz>()
-       .GetByIdAsync(quizId, q => q.Questions);
-
-   // Adding entity
-   await _unitOfWork.Repository<StudentEnrollment>().AddAsync(enrollment);
-   await _unitOfWork.SaveChangesAsync(cancellationToken);
-   ```
-4. **Validation**: Add validation rules inside `Validators/` inheriting from `AbstractValidator<TCommand>`. MediatR’s `ValidationBehavior` will automatically execute it before reaching your handler.
+Includes:
+- **`AuthorizationTests`**: Role-matrix integration tests verifying `Admin` vs `Student` vs `Anonymous` (`401`/`403`) across protected endpoints.
+- **`ScoringUnitTests`**: Pure unit tests verifying `FinalizeAttemptOrchestrator` grading & transaction commits using isolated `IMediator` + `IUnitOfWork` doubles.
+- **`StudentExamFlowTests`**: End-to-end integration tests covering content publishing, enrollment, attempt start/resume, answer UPSERT, mid-attempt result protection (`409`), submission grading, deadline expiration (`410 Gone` + `TimedOut`), and dashboards.

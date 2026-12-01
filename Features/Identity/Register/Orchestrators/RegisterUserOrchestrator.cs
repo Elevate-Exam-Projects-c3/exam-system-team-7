@@ -51,6 +51,11 @@ public class RegisterUserOrchestrator : IRequestHandler<RegisterUserCommand, Req
                 return userResult; // 409: email already registered
             }
 
+            // Every registered Student gets a matching Students row in the same transaction.
+            await _mediator.Send(
+                new CreateStudentProfileCommand(userResult.Data),
+                cancellationToken);
+
             // Create the OTP row; the plain code only lives in memory
             // until the email goes out.
             var plainOtp = _otpGenerator.GenerateSixDigitOtp();
